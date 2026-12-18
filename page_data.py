@@ -535,15 +535,24 @@ def _enrich_pdp(item, page_key):
     review_match = re.search(r"([0-9][0-9,]*(?:\.\d+)?)\s*([KkMm]?)", str(review_text or ""))
     review_number = (float(review_match.group(1).replace(",", "")) *
                      {"": 1, "k": 1000, "m": 1000000}[review_match.group(2).lower()]) if review_match else None
+    specs = item.pop("specifications", [])
+    specs_found = item.pop("specifications_found", False)
     byline = _pdp_brand(item.get("brand"))
     structured = _pdp_brand(item.pop("structured_brand", None))
-    brand = byline or structured or _brand_from_title(item.get("title"))
+    detail_brand = next((_pdp_brand(s["value"]) for s in specs
+                         if re.fullmatch(r"brand\s*:?", s["name"].strip(), re.I)
+                         and _pdp_brand(s["value"])), None)
+    manufacturer = next((_pdp_brand(s["value"]) for s in specs
+                         if re.fullmatch(r"manufacturer\s*:?", s["name"].strip(), re.I)
+                         and _pdp_brand(s["value"])), None)
+    title = item.get("title") or ""
+    title_brand = manufacturer if manufacturer and re.match(
+        r"^\s*" + re.escape(manufacturer) + r"(?=\W|$)", title, re.I) else None
+    brand = byline or structured or detail_brand or title_brand
     availability = _pdp_availability(item.get("availability"))
     raw_seller = item.get("buy_box_seller")
     seller_rows = item.pop("seller_rows", None)
     seller, fulfillment = _pdp_seller(raw_seller, seller_rows)
-    specs = item.pop("specifications", [])
-    specs_found = item.pop("specifications_found", False)
     model = next((s["value"] for s in specs if re.fullmatch(
         r"(?:item\s+)?model(?:\s+(?:number|name))?", s["name"].strip(), re.I)), None)
     images = item.pop("images", None)
@@ -587,7 +596,8 @@ def _enrich_pdp(item, page_key):
     })
     sources = {
         "asin": "canonical URL or #ASIN", "title": "#productTitle",
-        "brand": "#bylineInfo" if byline else ("JSON-LD Product.brand" if structured else "known title prefix"),
+        "brand": ("#bylineInfo" if byline else "JSON-LD Product.brand" if structured
+                  else "product details Brand" if detail_brand else "title and product details Manufacturer"),
         "rating": "#acrPopover", "review_count": "#acrCustomerReviewText",
         "offer.price": "core price", "offer.list_price": "core list price",
         "offer.discount_pct": "calculated from price and list price",

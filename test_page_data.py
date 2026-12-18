@@ -41,9 +41,9 @@ class TestParsing(unittest.TestCase):
     def test_unknown_brand_stays_null(self):
         self.assertIsNone(_brand_from_title('Unknown Maker Product'))
 
-    def test_observed_pioneer_payload(self):
+    def test_seller_availability_cleanup_and_provenance(self):
         item = _enrich_pdp({
-            'asin': 'B012345678', 'title': 'Pioneer MVH-S110BT', 'brand': None,
+            'asin': 'B012345678', 'title': 'Unknown Product', 'brand': None,
             'availability': 'In Stock {"isInternal":false,"message":"ignored"}',
             'buy_box_seller': 'Sold by Amazon Resale and Fulfilled by Amazon.',
             'price_text': '$60.00', 'rating_text': '4.4 out of 5 stars',
@@ -57,6 +57,25 @@ class TestParsing(unittest.TestCase):
         self.assertEqual((item['price'], item['rating'], item['review_count']), (60.0, 4.4, 598))
         self.assertIsNone(item['prime'])
         self.assertIn('offer.prime', item['quality']['missing_fields'])
+        self.assertIn('brand', item['quality']['missing_fields'])
+        self.assertNotIn('brand', item['quality']['field_source'])
+        self.assertEqual(item['quality']['field_source']['offer.availability'], '#availability')
+        self.assertEqual(item['quality']['field_source']['offer.seller'], 'buy box seller')
+        self.assertEqual(item['quality']['field_source']['offer.fulfillment'], 'buy box fulfillment')
+        self.assertEqual(item['quality']['field_source']['offer.seller_text'], 'buy box')
+
+    def test_title_requires_matching_manufacturer_evidence(self):
+        def product(title, manufacturer=None):
+            specs = [{'name': 'Manufacturer', 'value': manufacturer}] if manufacturer else []
+            return _enrich_pdp({'title': title, 'specifications': specs}, 'page')
+
+        item = product('Acme Audio Stereo', 'Acme Audio')
+        self.assertEqual(item['brand'], 'Acme Audio')
+        self.assertEqual(item['quality']['field_source']['brand'], 'title and product details Manufacturer')
+        for title, manufacturer in [('Cobra Stereo', None), ('Acmeology Stereo', 'Acme'),
+                                    ('Another Stereo', 'Acme')]:
+            with self.subTest(title=title):
+                self.assertIsNone(product(title, manufacturer)['brand'])
 
     def test_seller_domain_and_compact_review_count(self):
         item = _enrich_pdp({
@@ -137,6 +156,34 @@ class TestPdpDOM(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(product['merchandising']['rating_distribution'], [{'stars': 5, 'percent': 75}])
         self.assertEqual(product['merchandising']['related_asins'], ['B000000001'])
 
+    async def test_observed_pioneer_payload(self):
+        payload = await self.extract('''
+          <span id="productTitle">Pioneer MVH-S110BT</span>
+          <table id="productDetails_techSpec_section_1">
+            <tr><th>Brand</th><td>Pioneer</td></tr></table>
+          <div id="availability">In Stock <script>{"isInternal":false}</script></div>
+          <div id="merchant-info">Sold by Amazon Resale and Fulfilled by Amazon.</div>
+        ''')
+        product = payload['product']
+        self.assertEqual(product['brand'], 'Pioneer')
+        self.assertEqual(product['quality']['field_source']['brand'], 'product details Brand')
+        self.assertEqual(product['availability'], 'In Stock')
+        self.assertEqual(product['offer']['seller'], 'Amazon Resale')
+        self.assertEqual(product['offer']['fulfillment'], 'Amazon')
+
+    async def test_detail_bullets_brand_and_unknown_brand(self):
+        payload = await self.extract('''
+          <span id="productTitle">Example Item</span>
+          <div id="detailBullets_feature_div"><ul><li>
+            <span class="a-text-bold">Brand : </span><span>Example Audio</span>
+          </li></ul></div>
+        ''')
+        self.assertEqual(payload['product']['brand'], 'Example Audio')
+        self.assertEqual(payload['product']['quality']['field_source']['brand'], 'product details Brand')
+        payload = await self.extract('<span id="productTitle">Unknown Maker Product</span>')
+        self.assertIsNone(payload['product']['brand'])
+        self.assertIn('brand', payload['product']['quality']['missing_fields'])
+
     async def test_sparse_pdp_and_structured_brand(self):
         payload = await self.extract('''
           <script type="application/ld+json">{"@type":"Product","brand":{"name":"Acme"}}</script>
@@ -146,6 +193,7 @@ class TestPdpDOM(unittest.IsolatedAsyncioTestCase):
         ''')
         product = payload['product']
         self.assertEqual(product['brand'], 'Acme')
+        self.assertEqual(product['quality']['field_source']['brand'], 'JSON-LD Product.brand')
         self.assertEqual(product['offer']['fulfillment'], 'Warehouse Inc')
         self.assertIsNone(product['offer']['seller'])
         self.assertIsNone(product['prime'])

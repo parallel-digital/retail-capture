@@ -57,22 +57,22 @@ top-level and flat `product` fields. The product also includes:
 Unknown values are `null`; an empty array means the relevant section was found but contained no matching items.
 Presence indicators are `true` only when observed and otherwise `null`, not proof of absence. Gallery counts
 cover rendered thumbnails, and video counts cover evidenced video thumbnails, not necessarily every asset.
-Other page types retain schema `1.2`.
+Brand uses byline, JSON-LD Product.brand, or the product-details Brand field; a manufacturer is used only
+when it also matches the start of the title. Other page types retain schema `1.2`.
 
 Validate with `python -m unittest test_page_data` (requires Playwright and a Chromium browser). Before merging,
 also capture a real Amazon PDP in the configured browser/profile and compare `page-data.json` with the visible
 page, especially price, availability, seller, fulfillment, media and missing fields. Confirm the screenshot and
 saved HTML are unchanged and check a search, bestsellers and deal page for regressions.
+The Python tests workflow runs `unittest` discovery with Chromium and reports passed, failed, error and skipped
+counts.
 
 ## Manifests for downstream automation (RIP, Copilot/Rook, Power Automate)
-- Every run's `manifest.json` is still the same JSON array. Each page record keeps all its original fields and
-  gains: `schema_version, event, capture_date, capture_time, run_id, manifest_url, page_id, page_folder,
-  page_folder_url, full_page{file,file_url}`; each clip gains `file_url` and `rel_path`.
-- `<save folder>/event-manifest.json` indexes every run for the event (upserted by `run_id`, history kept).
-- `event` = config `event`, else the save folder name. SharePoint links come from the OneDrive sync client's own
-  folder mapping; set `sharepoint.local_root` / `sharepoint.url_base` in config.yaml only if links are missing.
+- Each run's `manifest.json` is a schema 2.0 object containing run metadata and detailed page records.
+- `<save folder>/event-manifest.json` indexes the run manifests found under the output folder.
+- `event` = config `event`, else the save folder name. SharePoint links use `sharepoint.url_base` when configured.
 - Runs made before this feature: `RetailCapture.exe --capture --backfill` (or `python capture.py --backfill`).
-- Tests: `python tests/test_manifests.py`
+- Tests: `python -m unittest test_manifests`
 
 
 ### Best Buy / Target profile

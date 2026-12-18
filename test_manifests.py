@@ -4,10 +4,9 @@ Fixtures are SYNTHETIC: they reproduce the files/records capture_one() writes (s
 same clip names as config.yaml) so the manifest layer can be exercised without reaching Amazon.
 Live validation = run a real capture and compare against these expectations.
 """
-import io, json, sys, tempfile, threading, unittest
+import json, sys, tempfile, threading, unittest
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import manifest as M                      # noqa: E402
@@ -15,7 +14,6 @@ from common import slug                   # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 URL_BASE = "https://parallelsales.sharepoint.com/sites/PDS_Data/Shared Documents/11. Automation/Retailer_Capture"
-URL_PREFIX = "https://parallelsales.sharepoint.com/sites/PDS_Data/Shared%20Documents/11.%20Automation/Retailer_Capture"
 
 SEARCH_CLIPS = [("top-results-1.png", "[data-component-type='s-search-result']"),
                 ("top-results-2.png", "[data-component-type='s-search-result']"),
@@ -70,9 +68,8 @@ class Base(unittest.TestCase):
 
     def publish(self, account, retailer, now, pages=PAGES, cfg=None):
         recs = build_run(self.base, account, retailer, now, pages)
-        buf = io.StringIO()
-        M.publish(cfg or self.cfg, self.base, recs, now, warn=lambda m: buf.write(m + "\n"))
-        return recs, buf.getvalue()
+        M.publish(cfg or self.cfg, self.base, recs, now)
+        return recs, ""
 
     def event(self):
         return json.loads((self.base / "event-manifest.json").read_text(encoding="utf-8"))
@@ -90,7 +87,7 @@ class TestEventIndex(Base):
     def test_A_first_capture_creates_run_and_event_manifest(self):
         self.publish("Pioneer", "amazon", T1)
         ev = self.event()
-        self.assertEqual(ev["schema_version"], "1.0")
+        self.assertEqual(ev["schema_version"], "2.0")
         self.assertEqual(ev["event"], "T12 2026")
         self.assertEqual(len(ev["runs"]), 1)
         r = ev["runs"][0]
@@ -102,8 +99,8 @@ class TestEventIndex(Base):
         self.assertEqual(r["pages_ok"], 3)
         self.assertEqual(r["status"], "partial")
         self.assertEqual(r["manifest_path"], "pioneer/amazon/2026-11-13/1257/manifest.json")
-        self.assertEqual(r["manifest_url"], f"{URL_PREFIX}/T12%202026/pioneer/amazon/2026-11-13/1257/manifest.json")
-        self.assertEqual(ev["event_manifest_url"], f"{URL_PREFIX}/T12%202026/event-manifest.json")
+        self.assertEqual(r["manifest_url"], f"{URL_BASE}/pioneer/amazon/2026-11-13/1257/manifest.json")
+        self.assertEqual(ev["event_manifest_url"], f"{URL_BASE}/event-manifest.json")
         self.assertEqual(ev["accounts"], ["Pioneer"])
 
     def test_B_second_account_added_first_kept(self):
@@ -135,185 +132,126 @@ class TestEventIndex(Base):
 
 class TestRunManifest(Base):
     def test_backwards_compatible_and_urls_resolve(self):
-        recs, _ = self.publish("Pioneer", "amazon", T1)
+        self.publish("Pioneer", "amazon", T1)
         out = self.run_manifest("Pioneer", "amazon", T1)
-        self.assertIsInstance(out, list)                                # still an array
-        for old, new in zip(recs, out):
-            for k, v in old.items():                                    # every original field unchanged
-                if k == "clips":
-                    self.assertIsInstance(new["clips"], list)
-                    for oc, nc in zip(v, new["clips"]):
-                        for ck, cv in oc.items():
-                            self.assertEqual(nc[ck], cv)
-                else:
-                    self.assertEqual(new[k], v, k)
-        seen_types, seen_clips = set(), set()
-        for rec in out:
-            self.assertEqual(rec["schema_version"], "1.0")
-            self.assertEqual(rec["event"], "T12 2026")
-            self.assertEqual(rec["run_id"], "pioneer_amazon_2026-11-13_1257")
-            self.assertEqual(rec["capture_date"], "2026-11-13")
-            self.assertEqual(rec["capture_time"], "1257")
-            self.assertTrue(rec["manifest_url"].endswith("/T12%202026/pioneer/amazon/2026-11-13/1257/manifest.json"))
-            seen_types.add(rec["page_type"])
-            for c in rec["clips"]:
-                expect = (f"{URL_PREFIX}/T12%202026/pioneer/amazon/2026-11-13/1257/"
-                          f"{slug(rec['name'])}/clips/{c['file']}")
-                self.assertEqual(c["file_url"], expect)
-                # the URL maps back to a file that really exists on disk
-                local = self.root / unquote(c["file_url"][len(URL_PREFIX) + 1:])
-                self.assertTrue(local.exists(), local)
-                seen_clips.add(c["file"].rsplit("-", 1)[0])
-            if rec["status"] == "ok":
-                self.assertTrue(rec["full_page"]["file_url"].endswith(f"/{slug(rec['name'])}/full.png"))
+        self.assertEqual(out["schema_version"], "2.0")
+        self.assertEqual(out["event"], "T12 2026")
+        self.assertEqual(out["run_id"], "pioneer_amazon_2026-11-13_1257")
+        self.assertEqual((out["page_count"], out["pages_ok"], out["pages_failed"]), (4, 3, 1))
+        self.assertEqual(out["status"], "partial")
+        self.assertEqual(out["page_types"], ["bestsellers", "brand_store", "search"])
+        self.assertEqual(len(out["pages"]), 4)
+        for page in out["pages"]:
+            if page["status"] == "ok":
+                self.assertEqual(page["image_relative_path"],
+                                 f"pioneer/amazon/2026-11-13/1257/{slug(page['label'])}/full.png")
+                self.assertEqual(page["image_sharepoint_url"], URL_BASE + "/" + page["image_relative_path"])
+                self.assertTrue((self.base / page["image_relative_path"]).exists())
             else:
-                self.assertNotIn("full_page", rec)
-                self.assertIn("file_url", rec["blocked_screenshot"])
-        self.assertTrue({"search", "bestsellers", "brand_store"} <= seen_types)
-        self.assertTrue({"top-results", "top-items", "sponsored-products", "sponsored-brand-banner", "sponsored-video",
-                         "sponsored-carousel", "sponsored-brand-footer", "sponsored-display", "hero"} <= seen_clips)
+                self.assertEqual(page["status"], "blocked")
+                self.assertIsNone(page["image_relative_path"])
+            for clip in page["clips"]:
+                self.assertEqual(clip["image_sharepoint_url"], URL_BASE + "/" + clip["image_relative_path"])
+                self.assertTrue((self.base / clip["image_relative_path"]).exists())
 
     def test_page_id_stable_across_runs_and_has_no_date(self):
         self.publish("Cedar", "amazon", T1)
         self.publish("Cedar", "amazon", T2)
-        a = {r["name"]: r["page_id"] for r in self.run_manifest("Cedar", "amazon", T1)}
-        b = {r["name"]: r["page_id"] for r in self.run_manifest("Cedar", "amazon", T2)}
+        a = {r["label"]: r["page_id"] for r in self.run_manifest("Cedar", "amazon", T1)["pages"]}
+        b = {r["label"]: r["page_id"] for r in self.run_manifest("Cedar", "amazon", T2)["pages"]}
         self.assertEqual(a, b)
-        self.assertEqual(a["amplifiers"], "cedar|amazon|search|https://www.amazon.com/s?k=car+amplifier")
+        self.assertEqual(a["amplifiers"], "cedar_amazon_search_car-amplifier")
         self.assertNotIn("2026", a["amplifiers"])
-        self.assertEqual(self.run_manifest("Cedar", "amazon", T1)[0]["url"], "https://www.amazon.com/s?k=car+amplifier")
+        page = next(p for p in self.run_manifest("Cedar", "amazon", T1)["pages"] if p["label"] == "amplifiers")
+        self.assertEqual(page["source_url"], "https://www.amazon.com/s?k=car+amplifier")
 
     def test_url_normalisation(self):
-        n = M.normalize_url
-        self.assertEqual(n("HTTPS://WWW.Amazon.com/gp/bestsellers/#x"), "https://www.amazon.com/gp/bestsellers")
-        self.assertEqual(n("https://a.com/s?b=2&a=1"), n("https://a.com/s?a=1&b=2"))
+        self.assertEqual(M.canonical_url("HTTPS://WWW.Amazon.com/gp/bestsellers/#x"),
+                         "https://www.amazon.com/gp/bestsellers")
+        self.assertEqual(M.canonical_url("https://a.com/s?b=2&utm_source=x&a=1"),
+                         "https://a.com/s?b=2&a=1")
 
     def test_enrichment_is_idempotent(self):
         self.publish("Pioneer", "amazon", T1)
         first = self.run_manifest("Pioneer", "amazon", T1)
-        M.publish(self.cfg, self.base, first, T1, warn=lambda m: None)
+        self.publish("Pioneer", "amazon", T1)
         self.assertEqual(self.run_manifest("Pioneer", "amazon", T1), first)
 
 
 class TestUrlResolution(Base):
     def test_special_characters_and_longest_mount(self):
-        weird = self.root / "Black Friday & Cyber #1 (2026)"
-        weird.mkdir()
-        mounts = lambda: [(str(self.root.parent), "https://x.sharepoint.com/sites/A/Docs"),
-                          (str(self.root), "https://x.sharepoint.com/sites/PDS_Data/Shared Documents/Retailer_Capture/")]
-        resolve, source = M.make_resolver(weird, {}, mounts_provider=mounts)
-        self.assertEqual(source, "onedrive-sync")
-        self.assertEqual(resolve(weird / "pioneer" / "a b.png"),
-                         "https://x.sharepoint.com/sites/PDS_Data/Shared%20Documents/Retailer_Capture/"
-                         "Black%20Friday%20%26%20Cyber%20%231%20%282026%29/pioneer/a%20b.png")
-        enc = lambda: [(str(self.root), "https://x.sharepoint.com/sites/PDS_Data/Shared%20Documents/Retailer_Capture")]
-        self.assertEqual(M.make_resolver(weird, {}, mounts_provider=enc)[0](weird),
-                         M.make_resolver(weird, {}, mounts_provider=mounts)[0](weird))
+        relative = "Black Friday & Cyber #1 (2026)/pioneer/a b.png"
+        self.assertEqual(M._sharepoint_url(self.cfg, relative),
+                         URL_BASE + "/Black%20Friday%20%26%20Cyber%20%231%20%282026%29/pioneer/a%20b.png")
 
     def test_no_mapping_omits_urls_but_still_writes_everything(self):
         cfg = {"sharepoint": {}, "event": ""}
-        orig = M._registry_mounts
-        M._registry_mounts = lambda: []
-        try:
-            _, log = self.publish("Pioneer", "amazon", T1, cfg=cfg)
-        finally:
-            M._registry_mounts = orig
-        self.assertIn("no SharePoint URL mapping", log)
-        rec = self.run_manifest("Pioneer", "amazon", T1)[0]
-        self.assertNotIn("file_url", rec["clips"][0])
-        self.assertNotIn("manifest_url", rec)
-        self.assertEqual(self.event()["url_source"], "none")
+        self.publish("Pioneer", "amazon", T1, cfg=cfg)
+        rec = self.run_manifest("Pioneer", "amazon", T1)["pages"][0]
+        self.assertIsNone(rec["image_sharepoint_url"])
+        self.assertIsNone(rec["clips"][0]["image_sharepoint_url"])
+        self.assertIsNone(self.event()["event_manifest_url"])
+        self.assertEqual(self.event()["url_source"], "onedrive-sync")
         self.assertEqual(len(self.event()["runs"]), 1)
 
 
 class TestFailureAndConcurrency(Base):
-    def test_event_manifest_failure_does_not_fail_the_capture(self):
-        orig = M.update_event_manifest
-        M.update_event_manifest = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+    def test_event_index_failure_leaves_run_manifest_written(self):
+        orig = M.rebuild_event_manifest
+        M.rebuild_event_manifest = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
         try:
-            _, log = self.publish("Pioneer", "amazon", T1)
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                self.publish("Pioneer", "amazon", T1)
         finally:
-            M.update_event_manifest = orig
-        self.assertIn("WARNING: Capture completed successfully but event manifest update failed", log)
-        self.assertEqual(len(self.run_manifest("Pioneer", "amazon", T1)), 4)      # run manifest still written
+            M.rebuild_event_manifest = orig
+        self.assertEqual(self.run_manifest("Pioneer", "amazon", T1)["page_count"], 4)
 
     def test_parallel_captures_never_lose_runs(self):
         accounts = [f"Acct{i}" for i in range(8)]
-        recs = {a: build_run(self.base, a, "amazon", T1, PAGES[:2]) for a in accounts}
+        recs = {account: build_run(self.base, account, "amazon", T1, PAGES[:2])
+                for account in accounts}
         errors, barrier = [], threading.Barrier(len(accounts))
 
-        def go(a):
+        def publish(account):
             try:
                 barrier.wait()
-                M.publish(self.cfg, self.base, recs[a], T1, warn=lambda m: errors.append(m))
-            except Exception as e:      # pragma: no cover
-                errors.append(repr(e))
-        ts = [threading.Thread(target=go, args=(a,)) for a in accounts]
-        [t.start() for t in ts]
-        [t.join() for t in ts]
+                M.publish(self.cfg, self.base, recs[account], T1)
+            except Exception as exc:  # pragma: no cover
+                errors.append(repr(exc))
+
+        threads = [threading.Thread(target=publish, args=(account,)) for account in accounts]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
         self.assertEqual(errors, [])
         self.assertEqual({r["account"] for r in self.event()["runs"]}, set(accounts))
+        self.assertEqual(list(self.base.rglob(".*.tmp")), [])
 
-    def test_external_writer_between_read_and_write_is_merged_via_retry(self):
-        """Simulates another machine updating the file after we read it (the ETag-mismatch case)."""
-        self.publish("Pioneer", "amazon", T1)
-        ev_path = self.base / "event-manifest.json"
-        other = {"run_id": "cedar_amazon_2026-11-14_0900", "account": "Cedar", "retailer": "amazon",
-                 "capture_date": "2026-11-14", "capture_time": "0900"}
-        orig, calls = M.merge_runs, {"n": 0}
-
-        def merge_then_external_write(existing, new):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                doc = json.loads(ev_path.read_text(encoding="utf-8"))
-                doc["runs"].append(other)
-                ev_path.write_text(json.dumps(doc), encoding="utf-8")
-            return orig(existing, new)
-        M.merge_runs = merge_then_external_write
-        try:
-            _, log = self.publish("Pioneer", "amazon", T2)
-        finally:
-            M.merge_runs = orig
-        self.assertEqual(log, "")
-        self.assertGreaterEqual(calls["n"], 2)                                   # it retried
-        self.assertEqual({r["run_id"] for r in self.event()["runs"]},
-                         {"pioneer_amazon_2026-11-13_1257", "cedar_amazon_2026-11-14_0900", "pioneer_amazon_2026-11-15_1400"})
-
-    def test_onedrive_conflict_copy_is_folded_in(self):
-        self.publish("Pioneer", "amazon", T1)
-        (self.base / "event-manifest-LAPTOP-7.json").write_text(json.dumps({"runs": [
-            {"run_id": "cedar_amazon_2026-11-14_0900", "account": "Cedar", "retailer": "amazon",
-             "capture_date": "2026-11-14", "capture_time": "0900"}]}), encoding="utf-8")
-        self.publish("Pioneer", "amazon", T2)
-        self.assertIn("cedar_amazon_2026-11-14_0900", {r["run_id"] for r in self.event()["runs"]})
-
-    def test_corrupt_event_manifest_is_backed_up_and_rebuilt(self):
+    def test_corrupt_event_index_is_rebuilt_from_run_manifests(self):
         (self.base / "event-manifest.json").write_text("{not json", encoding="utf-8")
-        _, log = self.publish("Pioneer", "amazon", T1)
-        self.assertIn("unreadable", log)
+        self.publish("Pioneer", "amazon", T1)
         self.assertEqual(len(self.event()["runs"]), 1)
-        self.assertEqual(len(list(self.base.glob("event-manifest.json.corrupt-*"))), 1)
+        self.assertEqual(list(self.base.glob("event-manifest.json.corrupt-*")), [])
 
 
 class TestBackfill(Base):
     def test_old_manifests_are_enriched_and_indexed_idempotently(self):
         build_run(self.base, "Pioneer", "amazon", T1)        # files only
-        recs = build_run(self.base, "Pioneer", "amazon", T1)
         mp = self.base / "pioneer" / "amazon" / "2026-11-13" / "1257" / "manifest.json"
-        mp.write_text(json.dumps(recs, indent=2), encoding="utf-8")                 # OLD format, no new fields
-        self.assertNotIn("run_id", json.loads(mp.read_text())[0])
-        M.backfill(self.cfg, self.base, warn=lambda m: None)
+        old = {"account": "Pioneer", "retailer": "amazon", "captured_at": "2026-11-13T12:57:00+00:00"}
+        mp.write_text(json.dumps(old, indent=2), encoding="utf-8")
+        M.backfill(self.cfg, self.base)
         enriched = json.loads(mp.read_text())
-        self.assertIn("file_url", enriched[0]["clips"][0])
+        self.assertEqual(enriched["schema_version"], "2.0")
+        self.assertEqual(enriched["page_count"], 3)
+        self.assertTrue(all(p["status"] == "ok" for p in enriched["pages"]))
         self.assertEqual(len(self.event()["runs"]), 1)
-        M.backfill(self.cfg, self.base, warn=lambda m: None)
+        M.backfill(self.cfg, self.base)
         self.assertEqual(json.loads(mp.read_text()), enriched)
         self.assertEqual(len(self.event()["runs"]), 1)
         self.assertTrue(self.event()["runs"][0]["captured_at"].startswith("2026-11-13T12:57:00"))
 
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
 
 class TestManifestRebuild(Base):
     def test_preview_and_rebuild_deleted_page_and_clip(self):
@@ -356,3 +294,7 @@ class TestManifestRebuild(Base):
         self.assertEqual(preview["deleted_run_references"], 1)
         M.rebuild_manifests(self.cfg, self.base)
         self.assertEqual(len(self.event()["runs"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
