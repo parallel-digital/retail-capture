@@ -44,6 +44,26 @@ starts your real Edge with its own profile and drives it, so a browser window ap
 one-time setup after switching, browse Amazon normally for a minute, then capture. Scheduled runs need a logged-in
 Windows session (screen can be locked only if the PC isn't set to sleep).
 
+## Amazon product page data
+When structured extraction is enabled, Amazon PDP `page-data.json` uses schema `1.3` and retains its existing
+top-level and flat `product` fields. The product also includes:
+- `offer`: price, list price, calculated discount percentage, coupon, deal, availability, stock, delivery,
+  seller, fulfillment, raw seller text and Prime evidence.
+- `content`: bullet points, gallery image URLs/count, video presence/count, A+ and Brand Story presence.
+- `specifications`: model and name/value details; `merchandising`: badges, best-seller rank, category
+  breadcrumbs, visible rating distribution and ASINs from product variation controls.
+- `quality`: `field_source` maps populated field paths to evidence, and `missing_fields` lists unknown paths.
+
+Unknown values are `null`; an empty array means the relevant section was found but contained no matching items.
+Presence indicators are `true` only when observed and otherwise `null`, not proof of absence. Gallery counts
+cover rendered thumbnails, and video counts cover evidenced video thumbnails, not necessarily every asset.
+Other page types retain schema `1.2`.
+
+Validate with `python -m unittest test_page_data` (requires Playwright and a Chromium browser). Before merging,
+also capture a real Amazon PDP in the configured browser/profile and compare `page-data.json` with the visible
+page, especially price, availability, seller, fulfillment, media and missing fields. Confirm the screenshot and
+saved HTML are unchanged and check a search, bestsellers and deal page for regressions.
+
 ## Manifests for downstream automation (RIP, Copilot/Rook, Power Automate)
 - Every run's `manifest.json` is still the same JSON array. Each page record keeps all its original fields and
   gains: `schema_version, event, capture_date, capture_time, run_id, manifest_url, page_id, page_folder,
