@@ -65,18 +65,14 @@ also capture a real Amazon PDP in the configured browser/profile and compare `pa
 page, especially price, availability, seller, fulfillment, media and missing fields. Confirm the screenshot and
 saved HTML are unchanged and check a search, bestsellers and deal page for regressions.
 The Python tests workflow runs `unittest` discovery with Chromium and reports passed, failed, error and skipped
-counts. The existing manifest tests currently target a different manifest API and fail under discovery; they
-remain enabled so the incompatibility is visible.
+counts.
 
 ## Manifests for downstream automation (RIP, Copilot/Rook, Power Automate)
-- Every run's `manifest.json` is still the same JSON array. Each page record keeps all its original fields and
-  gains: `schema_version, event, capture_date, capture_time, run_id, manifest_url, page_id, page_folder,
-  page_folder_url, full_page{file,file_url}`; each clip gains `file_url` and `rel_path`.
-- `<save folder>/event-manifest.json` indexes every run for the event (upserted by `run_id`, history kept).
-- `event` = config `event`, else the save folder name. SharePoint links come from the OneDrive sync client's own
-  folder mapping; set `sharepoint.local_root` / `sharepoint.url_base` in config.yaml only if links are missing.
+- Each run's `manifest.json` is a schema 2.0 object containing run metadata and detailed page records.
+- `<save folder>/event-manifest.json` indexes the run manifests found under the output folder.
+- `event` = config `event`, else the save folder name. SharePoint links use `sharepoint.url_base` when configured.
 - Runs made before this feature: `RetailCapture.exe --capture --backfill` (or `python capture.py --backfill`).
-- Tests: `python tests/test_manifests.py`
+- Tests: `python -m unittest test_manifests`
 
 
 ### Best Buy / Target profile
