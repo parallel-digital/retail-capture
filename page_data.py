@@ -425,8 +425,12 @@ PDP_JS = r"""() => {
   const images = gallery ? [...new Set([...gallery.querySelectorAll('img')].filter(img =>
     !img.closest('li.videoThumbnail, li:has([data-video-url]), li:has([aria-label*="video" i]), li:has(.videoThumbnail)')
   ).map(img => {
-    const src = img.getAttribute('data-old-hires') || img.getAttribute('data-a-dynamic-image') || img.currentSrc || img.src;
-    if (!src || src[0] === '{') return null;
+    let dynamic = img.getAttribute('data-a-dynamic-image');
+    if (dynamic && dynamic.trim().startsWith('{')) {
+      try { dynamic = Object.keys(JSON.parse(dynamic))[0]; } catch (_) { dynamic = null; }
+    }
+    const src = img.getAttribute('data-old-hires') || dynamic || img.currentSrc || img.src;
+    if (!src) return null;
     try { const u = new URL(src, location.href); return /^https?:$/.test(u.protocol) ? u.href : null; } catch (_) { return null; }
   }).filter(Boolean))].slice(0, 40) : null;
   const videoNodes = gallery ? gallery.querySelectorAll('li:has([data-video-url]), li:has([aria-label*="video" i]), li.videoThumbnail, li:has(.videoThumbnail)') : [];
@@ -518,8 +522,8 @@ def _pdp_seller(raw, rows):
     if raw:
         sold = re.search(r"\bsold by\s+(.+?)(?=\s+and\s+fulfilled by\b|\s+fulfilled by\b|\s+ships from\b|$)", raw, re.I)
         shipped = re.search(r"\b(?:fulfilled by|ships from)\s+(.+?)(?=\s+and\s+sold by\b|\s+sold by\b|$)", raw, re.I)
-        seller = seller or (sold.group(1).strip().rstrip(".") if sold else None)
-        fulfillment = fulfillment or (shipped.group(1).strip().rstrip(".") if shipped else None)
+        seller = seller or (sold.group(1).strip(" ,.;") if sold else None)
+        fulfillment = fulfillment or (shipped.group(1).strip(" ,.;") if shipped else None)
     return seller, fulfillment
 
 

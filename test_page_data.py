@@ -60,7 +60,7 @@ class TestParsing(unittest.TestCase):
 
     def test_seller_domain_and_compact_review_count(self):
         item = _enrich_pdp({
-            'buy_box_seller': 'Sold by Example.com and Fulfilled by Amazon.com.',
+            'buy_box_seller': 'Sold by Example.com, and Fulfilled by Amazon.com.',
             'review_count_text': '1.2K ratings',
         }, 'page')
         self.assertEqual(item['offer']['seller'], 'Example.com')
@@ -109,6 +109,8 @@ class TestPdpDOM(unittest.IsolatedAsyncioTestCase):
             <tr><th>Model Number</th><td>MVH-S110BT</td></tr>
             <tr><th>Best Sellers Rank</th><td>#5 in Car Audio</td></tr></table>
           <div id="altImages"><ul><li><img src="https://example.com/image.jpg"></li>
+            <li><img src="https://example.com/thumb.jpg" data-a-dynamic-image='{"https://example.com/large.jpg":[500,500]}'></li>
+            <li><img src="https://example.com/fallback.jpg" data-a-dynamic-image="{broken"></li>
             <li class="videoThumbnail"><img src="https://example.com/video.jpg"></li></ul></div>
           <div id="aplus"></div><div id="aplusBrandStory_feature_div"></div>
           <div id="acBadge_feature_div"><span class="a-badge-text">Best Seller</span></div>
@@ -125,7 +127,8 @@ class TestPdpDOM(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(product['availability'], 'In Stock')
         self.assertEqual(product['offer']['delivery'], 'Free delivery Friday')
         self.assertEqual(product['content']['bullet_points'], ['Bluetooth', 'USB input'])
-        self.assertEqual(product['content']['image_urls'], ['https://example.com/image.jpg'])
+        self.assertEqual(product['content']['image_urls'], [
+            'https://example.com/image.jpg', 'https://example.com/large.jpg', 'https://example.com/fallback.jpg'])
         self.assertEqual(product['content']['video_count'], 1)
         self.assertTrue(product['content']['aplus_present'])
         self.assertTrue(product['content']['brand_story_present'])
