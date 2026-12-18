@@ -422,7 +422,9 @@ PDP_JS = r"""() => {
     if (name && value) specs.push({name, value: value.replace(/^[:\s\u200e\u200f\u202a-\u202e]+/, '')});
   });
   const gallery = document.querySelector('#altImages');
-  const images = gallery ? [...new Set([...gallery.querySelectorAll('img')].map(img => {
+  const images = gallery ? [...new Set([...gallery.querySelectorAll('img')].filter(img =>
+    !img.closest('li.videoThumbnail, li:has([data-video-url]), li:has([aria-label*="video" i]), li:has(.videoThumbnail)')
+  ).map(img => {
     const src = img.getAttribute('data-old-hires') || img.getAttribute('data-a-dynamic-image') || img.currentSrc || img.src;
     if (!src || src[0] === '{') return null;
     try { const u = new URL(src, location.href); return /^https?:$/.test(u.protocol) ? u.href : null; } catch (_) { return null; }
@@ -461,8 +463,11 @@ PDP_JS = r"""() => {
     prime: document.querySelector('#primeSavingsFeature, #buybox i.a-icon-prime, #desktop_buybox i.a-icon-prime') ? true : null,
     buy_box_seller: text('#merchant-info') || text('#sellerProfileTriggerId') || text('#tabular-buybox'),
     seller_rows: sellerRows,
-    brand_story_present: document.querySelector('#aplusBrandStory_feature_div, #aplusBrandStory_feature_div_feature_div') ? true : null,
-    manufacturer_content_present: document.querySelector('#aplus, #aplus_feature_div') ? true : null,
+    brand_story_present: document.querySelector('#aplusBrandStory_feature_div, #aplusBrandStory_feature_div_feature_div') ||
+      [...document.querySelectorAll('h1,h2,h3,h4')].some(e => clean(e.textContent) === 'From the brand') ? true : null,
+    manufacturer_content_present: document.querySelector('#aplus, #aplus_feature_div') ||
+      [...document.querySelectorAll('h1,h2,h3,h4')].some(e => clean(e.textContent) === 'From the manufacturer') ? true : null,
+    aplus_present: document.querySelector('#aplus, #aplus_feature_div') ? true : null,
     bullets: document.querySelector('#feature-bullets') ? texts('#feature-bullets li .a-list-item') : null,
     specifications: specs.slice(0, 100),
     specifications_found: !!document.querySelector('#productDetails_techSpec_section_1, #productDetails_techSpec_section_2, #productDetails_detailBullets_sections1, #productDetails_detailBullets_sections2, #detailBullets_feature_div, #productOverview_feature_div'),
@@ -511,10 +516,10 @@ def _pdp_seller(raw, rows):
         elif re.search(r"\b(?:ships from|fulfilled by|shipper)\b", label, re.I):
             fulfillment = value
     if raw:
-        sold = re.search(r"\bsold by\s+(.+?)(?=\s+and\s+fulfilled by\b|\s+fulfilled by\b|\s+ships from\b|[.\n]|$)", raw, re.I)
-        shipped = re.search(r"\b(?:fulfilled by|ships from)\s+(.+?)(?=\s+and\s+sold by\b|\s+sold by\b|[.\n]|$)", raw, re.I)
-        seller = seller or (sold.group(1).strip() if sold else None)
-        fulfillment = fulfillment or (shipped.group(1).strip() if shipped else None)
+        sold = re.search(r"\bsold by\s+(.+?)(?=\s+and\s+fulfilled by\b|\s+fulfilled by\b|\s+ships from\b|$)", raw, re.I)
+        shipped = re.search(r"\b(?:fulfilled by|ships from)\s+(.+?)(?=\s+and\s+sold by\b|\s+sold by\b|$)", raw, re.I)
+        seller = seller or (sold.group(1).strip().rstrip(".") if sold else None)
+        fulfillment = fulfillment or (shipped.group(1).strip().rstrip(".") if shipped else None)
     return seller, fulfillment
 
 
@@ -523,7 +528,9 @@ def _enrich_pdp(item, page_key):
     list_price = _list_price(item.pop("list_price_text", None))
     rating = _rating_from_text(item.pop("rating_text", None))
     review_text = item.pop("review_count_text", None)
-    review_number = _number(review_text)
+    review_match = re.search(r"([0-9][0-9,]*(?:\.\d+)?)\s*([KkMm]?)", str(review_text or ""))
+    review_number = (float(review_match.group(1).replace(",", "")) *
+                     {"": 1, "k": 1000, "m": 1000000}[review_match.group(2).lower()]) if review_match else None
     byline = _pdp_brand(item.get("brand"))
     structured = _pdp_brand(item.pop("structured_brand", None))
     brand = byline or structured or _brand_from_title(item.get("title"))
@@ -545,6 +552,7 @@ def _enrich_pdp(item, page_key):
     bullets = item.pop("bullets", None)
     distribution = item.pop("rating_distribution", None)
     related = item.pop("related_asins", None)
+    aplus = item.pop("aplus_present", None)
     discount = round((list_price - price) / list_price * 100, 1) if (
         price is not None and list_price and list_price > price) else None
     item.update({
@@ -563,7 +571,7 @@ def _enrich_pdp(item, page_key):
             "bullet_points": bullets, "image_urls": images,
             "image_count": len(images) if images is not None else None,
             "video_present": True if video_count else None, "video_count": video_count,
-            "aplus_present": item.get("manufacturer_content_present"),
+            "aplus_present": aplus,
             "brand_story_present": item.get("brand_story_present"),
         },
         "specifications": {"model": model, "details": specs if specs_found else None},
