@@ -379,25 +379,102 @@ DEAL_PAGE_JS = r"""() => {
 
 PDP_JS = r"""() => {
   const clean = value => (value || '').replace(/\s+/g, ' ').trim() || null;
-  const text = selector => { const el = document.querySelector(selector); return el ? clean(el.textContent) : null; };
+  const text = selector => {
+    const el = document.querySelector(selector);
+    if (!el) return null;
+    const copy = el.cloneNode(true);
+    copy.querySelectorAll('script, style, noscript').forEach(n => n.remove());
+    return clean(copy.textContent);
+  };
+  const texts = (selector, limit = 30) => [...new Set(
+    [...document.querySelectorAll(selector)].map(e => clean(e.innerText || e.textContent)).filter(Boolean)
+  )].slice(0, limit);
   const canonical = document.querySelector("link[rel='canonical']");
   const url = canonical ? canonical.href : location.href;
-  const asin = ((url || '').match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i) || [])[1] || null;
+  const asin = ((url || '').match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i) || [])[1] ||
+    (document.querySelector('#ASIN') || {}).value || null;
+  const products = [];
+  const collect = value => {
+    if (Array.isArray(value)) return value.forEach(collect);
+    if (!value || typeof value !== 'object') return;
+    if ([].concat(value['@type'] || []).some(t => /(?:^|\/)Product$/i.test(t))) products.push(value);
+    if (value['@graph']) collect(value['@graph']);
+  };
+  document.querySelectorAll('script[type="application/ld+json"]').forEach(el => {
+    try { collect(JSON.parse(el.textContent)); } catch (_) {}
+  });
+  const matching = products.filter(p => asin && (String(p.sku || '').toUpperCase() === asin.toUpperCase() ||
+    new RegExp('/(?:dp|gp/product)/' + asin + '(?:[/?#]|$)', 'i').test(p.url || '')));
+  const product = matching.length === 1 ? matching[0] : (products.length === 1 ? products[0] : null);
+  const structuredBrand = product && (typeof product.brand === 'string' ? product.brand : (product.brand || {}).name);
+  const specs = [];
+  document.querySelectorAll('#productDetails_techSpec_section_1 tr, #productDetails_detailBullets_sections1 tr, #productDetails_detailBullets_sections2 tr, #productDetails_techSpec_section_2 tr, #productOverview_feature_div tr').forEach(row => {
+    const key = row.querySelector('th, td:first-child');
+    const value = row.querySelector('td:last-child');
+    if (key && value && key !== value && clean(key.textContent) && clean(value.textContent))
+      specs.push({name: clean(key.textContent), value: clean(value.textContent)});
+  });
+  document.querySelectorAll('#detailBullets_feature_div li').forEach(row => {
+    const key = row.querySelector('.a-text-bold');
+    if (!key) return;
+    const name = clean(key.textContent).replace(/[\s:\u200e\u200f\u202a-\u202e]+$/g, '');
+    const value = clean(row.textContent.slice(row.textContent.indexOf(key.textContent) + key.textContent.length));
+    if (name && value) specs.push({name, value: value.replace(/^[:\s\u200e\u200f\u202a-\u202e]+/, '')});
+  });
+  const gallery = document.querySelector('#altImages');
+  const images = gallery ? [...new Set([...gallery.querySelectorAll('img')].map(img => {
+    const src = img.getAttribute('data-old-hires') || img.getAttribute('data-a-dynamic-image') || img.currentSrc || img.src;
+    if (!src || src[0] === '{') return null;
+    try { const u = new URL(src, location.href); return /^https?:$/.test(u.protocol) ? u.href : null; } catch (_) { return null; }
+  }).filter(Boolean))].slice(0, 40) : null;
+  const videoNodes = gallery ? gallery.querySelectorAll('li:has([data-video-url]), li:has([aria-label*="video" i]), li.videoThumbnail, li:has(.videoThumbnail)') : [];
+  const sellerRows = {};
+  document.querySelectorAll('#tabular-buybox tr, #tabular-buybox .tabular-buybox-row, #merchant-info .tabular-buybox-row').forEach(row => {
+    const label = row.querySelector('.tabular-buybox-text[tabular-attribute-name], .a-color-secondary, th');
+    const value = row.querySelector('.tabular-buybox-text:not([tabular-attribute-name]), .a-color-base, td:last-child');
+    if (label && value && label !== value) sellerRows[clean(label.textContent)] = clean(value.textContent);
+  });
+  const ratings = [];
+  document.querySelectorAll('#histogramTable tr, #histogramTable [role="row"]').forEach(row => {
+    const value = clean(row.innerText || row.textContent);
+    const star = (value || '').match(/([1-5])\s+star/i);
+    const pct = (value || '').match(/(\d{1,3})\s*%/);
+    if (star && pct) ratings.push({stars: Number(star[1]), percent: Number(pct[1])});
+  });
+  const related = [];
+  document.querySelectorAll('#twister [data-defaultasin], #twister [data-asin], #variation_color_name [data-defaultasin], #variation_size_name [data-defaultasin]').forEach(el => {
+    const value = el.getAttribute('data-defaultasin') || el.getAttribute('data-asin');
+    if (/^[A-Z0-9]{10}$/i.test(value || '') && value.toUpperCase() !== (asin || '').toUpperCase()) related.push(value.toUpperCase());
+  });
   return {
     asin,
     title: text('#productTitle'),
     brand: text('#bylineInfo'),
-    price_text: text('#corePrice_feature_div .a-price .a-offscreen, .a-price .a-offscreen'),
-    list_price_text: text('.basisPrice .a-price .a-offscreen, .a-text-price .a-offscreen'),
+    structured_brand: clean(structuredBrand),
+    price_text: text('#corePrice_feature_div .a-price:not(.a-text-price) .a-offscreen, #corePriceDisplay_desktop_feature_div .a-price:not(.a-text-price) .a-offscreen, #priceblock_ourprice, #priceblock_dealprice'),
+    list_price_text: text('#corePrice_feature_div .basisPrice .a-offscreen, #corePrice_feature_div .a-text-price .a-offscreen, #corePriceDisplay_desktop_feature_div .a-text-price .a-offscreen'),
     rating_text: text('#acrPopover'),
     review_count_text: text('#acrCustomerReviewText'),
     availability: text('#availability'),
     coupon: text('#couponTextpctch, #couponText, [id*=couponText]'),
     deal: text('#dealBadgeSupportingText, #dealBadge, [id*=dealBadge]'),
-    prime: !!document.querySelector('#primeSavingsFeature, i.a-icon-prime'),
-    buy_box_seller: text('#sellerProfileTriggerId, #merchant-info'),
-    brand_story_present: !![...document.querySelectorAll('h1,h2,h3,h4,span,div')].find(e => clean(e.textContent) === 'From the brand'),
-    manufacturer_content_present: !![...document.querySelectorAll('h1,h2,h3,h4,span,div')].find(e => clean(e.textContent) === 'From the manufacturer'),
+    prime: document.querySelector('#primeSavingsFeature, #buybox i.a-icon-prime, #desktop_buybox i.a-icon-prime') ? true : null,
+    buy_box_seller: text('#merchant-info') || text('#sellerProfileTriggerId') || text('#tabular-buybox'),
+    seller_rows: sellerRows,
+    brand_story_present: document.querySelector('#aplusBrandStory_feature_div, #aplusBrandStory_feature_div_feature_div') ? true : null,
+    manufacturer_content_present: document.querySelector('#aplus, #aplus_feature_div') ? true : null,
+    bullets: document.querySelector('#feature-bullets') ? texts('#feature-bullets li .a-list-item') : null,
+    specifications: specs.slice(0, 100),
+    specifications_found: !!document.querySelector('#productDetails_techSpec_section_1, #productDetails_techSpec_section_2, #productDetails_detailBullets_sections1, #productDetails_detailBullets_sections2, #detailBullets_feature_div, #productOverview_feature_div'),
+    images,
+    video_count: videoNodes.length ? Math.min(videoNodes.length, 40) : null,
+    delivery: text('#deliveryBlockMessage, #mir-layout-DELIVERY_BLOCK, #deliveryMessageMirId'),
+    stock: text('#availability'),
+    badges: texts('#acBadge_feature_div .a-badge-text, #zeitgeistBadge_feature_div .a-badge-text, #dealBadge_feature_div .a-badge-text', 20),
+    bsr: specs.filter(s => /best sellers? rank/i.test(s.name)).map(s => s.value).slice(0, 10),
+    category: texts('#wayfinding-breadcrumbs_feature_div li a', 20),
+    rating_distribution: ratings.length ? ratings.slice(0, 5) : null,
+    related_asins: document.querySelector('#twister, #variation_color_name, #variation_size_name') ? [...new Set(related)].slice(0, 40) : null,
     canonical_url: url
   };
 }"""
@@ -407,6 +484,122 @@ PAGE_ASIN_COUNT_JS = r"""() => new Set(
     .map(e => e.getAttribute('data-asin') || ((e.href || '').match(/\/dp\/([A-Z0-9]{10})/i) || [])[1])
     .filter(Boolean)
 ).size"""
+
+
+def _pdp_brand(value):
+    value = _clean_brand(value)
+    if not value:
+        return None
+    value = re.sub(r"^visit\s+the\s+", "", value, flags=re.I)
+    value = re.sub(r"^(?:brand|by):\s*", "", value, flags=re.I)
+    value = re.sub(r"\s+store$", "", value, flags=re.I).strip()
+    return value or None
+
+
+def _pdp_availability(value):
+    if not value:
+        return None
+    value = re.split(r"\s*\{\s*\"", str(value), maxsplit=1)[0]
+    return re.sub(r"\s+", " ", value).strip() or None
+
+
+def _pdp_seller(raw, rows):
+    seller = fulfillment = None
+    for label, value in (rows or {}).items():
+        if re.search(r"\b(?:sold by|seller)\b", label, re.I):
+            seller = value
+        elif re.search(r"\b(?:ships from|fulfilled by|shipper)\b", label, re.I):
+            fulfillment = value
+    if raw:
+        sold = re.search(r"\bsold by\s+(.+?)(?=\s+and\s+fulfilled by\b|\s+fulfilled by\b|\s+ships from\b|[.\n]|$)", raw, re.I)
+        shipped = re.search(r"\b(?:fulfilled by|ships from)\s+(.+?)(?=\s+and\s+sold by\b|\s+sold by\b|[.\n]|$)", raw, re.I)
+        seller = seller or (sold.group(1).strip() if sold else None)
+        fulfillment = fulfillment or (shipped.group(1).strip() if shipped else None)
+    return seller, fulfillment
+
+
+def _enrich_pdp(item, page_key):
+    price = _money(item.pop("price_text", None))
+    list_price = _list_price(item.pop("list_price_text", None))
+    rating = _rating_from_text(item.pop("rating_text", None))
+    review_text = item.pop("review_count_text", None)
+    review_number = _number(review_text)
+    byline = _pdp_brand(item.get("brand"))
+    structured = _pdp_brand(item.pop("structured_brand", None))
+    brand = byline or structured or _brand_from_title(item.get("title"))
+    availability = _pdp_availability(item.get("availability"))
+    raw_seller = item.get("buy_box_seller")
+    seller_rows = item.pop("seller_rows", None)
+    seller, fulfillment = _pdp_seller(raw_seller, seller_rows)
+    specs = item.pop("specifications", [])
+    specs_found = item.pop("specifications_found", False)
+    model = next((s["value"] for s in specs if re.fullmatch(
+        r"(?:item\s+)?model(?:\s+(?:number|name))?", s["name"].strip(), re.I)), None)
+    images = item.pop("images", None)
+    video_count = item.pop("video_count", None)
+    badges = item.pop("badges", [])
+    bsr = item.pop("bsr", [])
+    category = item.pop("category", [])
+    delivery = item.pop("delivery", None)
+    item.pop("stock", None)
+    bullets = item.pop("bullets", None)
+    distribution = item.pop("rating_distribution", None)
+    related = item.pop("related_asins", None)
+    discount = round((list_price - price) / list_price * 100, 1) if (
+        price is not None and list_price and list_price > price) else None
+    item.update({
+        "price": price, "list_price": list_price, "rating": rating,
+        "review_count": int(review_number) if review_number is not None else None,
+        "brand": brand, "availability": availability,
+        "result_key": f"{page_key}|{str(item.get('asin') or 'product').lower()}",
+        "offer": {
+            "price": price, "list_price": list_price, "discount_pct": discount,
+            "coupon": item.get("coupon"), "deal": item.get("deal"),
+            "availability": availability, "stock": availability, "delivery": delivery,
+            "seller": seller, "fulfillment": fulfillment, "seller_text": raw_seller,
+            "prime": item.get("prime"),
+        },
+        "content": {
+            "bullet_points": bullets, "image_urls": images,
+            "image_count": len(images) if images is not None else None,
+            "video_present": True if video_count else None, "video_count": video_count,
+            "aplus_present": item.get("manufacturer_content_present"),
+            "brand_story_present": item.get("brand_story_present"),
+        },
+        "specifications": {"model": model, "details": specs if specs_found else None},
+        "merchandising": {
+            "badges": badges or None, "best_sellers_rank": bsr or None,
+            "category": category or None, "rating_distribution": distribution,
+            "related_asins": related,
+        },
+    })
+    sources = {
+        "asin": "canonical URL or #ASIN", "title": "#productTitle",
+        "brand": "#bylineInfo" if byline else ("JSON-LD Product.brand" if structured else "known title prefix"),
+        "rating": "#acrPopover", "review_count": "#acrCustomerReviewText",
+        "offer.price": "core price", "offer.list_price": "core list price",
+        "offer.discount_pct": "calculated from price and list price",
+        "offer.coupon": "coupon element", "offer.deal": "deal badge",
+        "offer.availability": "#availability", "offer.stock": "#availability",
+        "offer.delivery": "delivery block", "offer.seller": "buy box seller",
+        "offer.fulfillment": "buy box fulfillment", "offer.seller_text": "buy box",
+        "offer.prime": "buy box Prime indicator", "content.bullet_points": "#feature-bullets",
+        "content.image_urls": "#altImages", "content.image_count": "#altImages",
+        "content.video_present": "#altImages video thumbnail", "content.video_count": "#altImages video thumbnail",
+        "content.aplus_present": "A+ content element", "content.brand_story_present": "Brand Story element",
+        "specifications.model": "product details", "specifications.details": "product details",
+        "merchandising.badges": "product badges", "merchandising.best_sellers_rank": "product details",
+        "merchandising.category": "product breadcrumbs", "merchandising.rating_distribution": "#histogramTable",
+        "merchandising.related_asins": "variation selector",
+    }
+    values = {key: item.get(key) for key in ("asin", "title", "brand", "rating", "review_count")}
+    for section in ("offer", "content", "specifications", "merchandising"):
+        values.update({f"{section}.{key}": value for key, value in item[section].items()})
+    item["quality"] = {
+        "field_source": {key: sources[key] for key, value in values.items() if value is not None},
+        "missing_fields": [key for key, value in values.items() if value is None],
+    }
+    return item
 
 
 async def _scan_deal_grid(page, limit):
@@ -534,13 +727,8 @@ async def extract_page_data(page, row, captured_at):
 
     elif page_type.startswith("pdp"):
         item = await page.evaluate(PDP_JS)
-        item["price"] = _money(item.pop("price_text", None))
-        item["list_price"] = _list_price(item.pop("list_price_text", None))
-        item["rating"] = _rating_from_text(item.pop("rating_text", None))
-        item["review_count"] = _review_count(item.pop("review_count_text", None))
-        item["brand"] = _brand_from_title(item.get("title")) or (re.sub(r"^(?:Visit the )?", "", item.get("brand") or "", flags=re.I).replace(" Store", "").strip() or None)
-        item["result_key"] = f"{payload['page_key']}|{str(item.get('asin') or 'product').lower()}"
-        payload["product"] = item
+        payload["schema_version"] = "1.3"
+        payload["product"] = _enrich_pdp(item, payload["page_key"])
 
     else:
         payload["extraction_status"] = "not_supported"
