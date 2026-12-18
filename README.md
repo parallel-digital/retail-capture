@@ -57,12 +57,16 @@ top-level and flat `product` fields. The product also includes:
 Unknown values are `null`; an empty array means the relevant section was found but contained no matching items.
 Presence indicators are `true` only when observed and otherwise `null`, not proof of absence. Gallery counts
 cover rendered thumbnails, and video counts cover evidenced video thumbnails, not necessarily every asset.
-Other page types retain schema `1.2`.
+Brand uses byline, JSON-LD Product.brand, or the product-details Brand field; a manufacturer is used only
+when it also matches the start of the title. Other page types retain schema `1.2`.
 
 Validate with `python -m unittest test_page_data` (requires Playwright and a Chromium browser). Before merging,
 also capture a real Amazon PDP in the configured browser/profile and compare `page-data.json` with the visible
 page, especially price, availability, seller, fulfillment, media and missing fields. Confirm the screenshot and
 saved HTML are unchanged and check a search, bestsellers and deal page for regressions.
+The Python tests workflow runs `unittest` discovery with Chromium and reports passed, failed, error and skipped
+counts. The existing manifest tests currently target a different manifest API and fail under discovery; they
+remain enabled so the incompatibility is visible.
 
 ## Manifests for downstream automation (RIP, Copilot/Rook, Power Automate)
 - Every run's `manifest.json` is still the same JSON array. Each page record keeps all its original fields and
